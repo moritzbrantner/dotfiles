@@ -16,7 +16,7 @@ flowchart TD
     R{"Ready to implement?"}
     W["Implement the full approved issue"]
     C["Existing required CI and merge rules"]
-    M["Merge and record completion"]
+    M["Merge and record delivered scope"]
     T["Report completion or remaining blockers"]
 
     O["Ask the owner"]
@@ -30,6 +30,7 @@ flowchart TD
     W ==> C
     C ==>|Satisfied| M
     M ==> Q
+    M -->|Actionable scope remains| W
     Q -->|No| T
 
     R -.->|Owner choice needed| O
@@ -54,11 +55,11 @@ flowchart TD
     class F failure;
     class T finish;
 
-    linkStyle 0,1,2,3,4,5,6 stroke:#2e7d32,stroke-width:3px;
+    linkStyle 0,1,2,3,4,5,7 stroke:#2e7d32,stroke-width:3px;
 ```
 
-- **Owner choice:** reuse settled preferences; ask about remaining user-facing behavior/scope even when reversible. `ask:live` asks now; `ask:github` (default) records unanswered questions and continues elsewhere.
-- **Missing input or oversized work:** obtain available inputs first. Propose a usable split with the remaining obligations; obtain owner approval before smaller delivery unless already approved.
+- **Owner choice:** reuse settled preferences; resolve routine reversible details within approved intent; ask only about consequential choices under the linked decision-authority rules. `ask:live` asks now; `ask:github` (default) records unanswered questions and continues elsewhere.
+- **Missing input or oversized work:** obtain available inputs first. Deliver coherent independent slices without approval when the full approved outcome remains intact; keep remaining obligations open and ask before changing that outcome.
 - **Failure:** investigate observed failures, concrete serious risks or explicitly required/requested checks. Keep repairs narrow and preserve required gates.
 - **Completion:** record what landed and what remains unverified. Optional acceptance agents, extra tests, browser/deployment checks and AI reviews are absent from the normal path.
 

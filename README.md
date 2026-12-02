@@ -99,14 +99,14 @@ Use [steer](skills/steer/SKILL.md) for broad direction or detailed questions, th
 
 - Approve broad outcomes in any session, including voice: “add export to the list” need not settle every detail.
 - Before affected implementation, the same worker examines the selected issue, code, approved decisions, conventions and inputs, then asks remaining owner questions.
-- Apply settled preferences first. Ask about unresolved user-facing behavior, workflow, appearance or scope even when reversible; choose ordinary technical details yourself.
+- Apply settled preferences first. Choose routine reversible details within approved intent; ask about consequential choices under the linked owner-question protocol.
 - Keep answers and revisions in conversation. When the owner ends it or says **“capture and incorporate now”**, reconcile owning Markdown and necessary GitHub issues in the same session, without another confirmation.
 
 ### Work-loop mental model
 
 Load current merged personal skills and basic instructions once per run. Resume existing work, select the oldest eligible issue, prepare it, implement the full approved outcome, satisfy existing required gates, merge and repeat. Keep one active implementation writer per repository. Issues, PRs and native dependencies hold execution state; product priorities and old roadmap deferrals do not schedule it.
 
-`/work-loop ask:live` asks in the conversation. `/work-loop ask:github` (default) posts unanswered blockers and continues other eligible work. Explicit live answers may guide current authorized implementation; their recording waits for conversation end. Ask before shipping a smaller slice or promoting a local preference into shared conventions unless already approved.
+`/work-loop ask:live` asks in the conversation. `/work-loop ask:github` (default) posts unanswered blockers and continues other eligible work. Explicit live answers may guide current authorized implementation; their recording waits for conversation end. Split or combine coherent implementation tasks and PRs without changing approved issue outcomes; ask before reducing the approved outcome or promoting a local preference into shared conventions.
 
 Happy-path work adds no proactive acceptance agent, extra tests, browser/deployment checks or AI review. Existing required CI and merge rules remain; observed failures and concrete serious risks trigger narrow investigation. Report unrun checks as unverified.
 
