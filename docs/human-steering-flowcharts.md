@@ -55,7 +55,7 @@ flowchart TD
     class F failure;
     class T finish;
 
-    linkStyle 0,1,2,3,4,5,7 stroke:#2e7d32,stroke-width:3px;
+    linkStyle 0,1,2,3,4,5,6 stroke:#2e7d32,stroke-width:3px;
 ```
 
 - **Owner choice:** reuse settled preferences; resolve routine reversible details within approved intent; ask only about consequential choices under the linked decision-authority rules. `ask:live` asks now; `ask:github` (default) records unanswered questions and continues elsewhere.
