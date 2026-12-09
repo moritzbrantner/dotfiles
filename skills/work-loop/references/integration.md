@@ -6,6 +6,10 @@ Outside T3, start at most one bounded `workctl land <repo>#<n>` for a PR after i
 
 `land` waits for required checks (exit 1 when red), then enqueues on merge-queue repositories (confirming `isInMergeQueue`, retrying once), enables `--auto` with the repository's merge method where allowed, or waits for pending checks and merges only when `workctl pr` says `ready`. It prints one JSON line; exit 0 may mean left waiting, not merged. Inspect `state` and `merged`.
 
+Required status contexts come from classic branch protection and effective rulesets on the PR's actual base branch. A configured context that has not reported yet remains pending; unreadable protection is an error, not evidence that no checks are required. The all-check path also preserves named required contexts. GitHub remains the authority for merge eligibility.
+
+When a non-queue PR is behind its base, `land` requests a GitHub merge update guarded by the expected head SHA, waits for the updated head to appear (up to two minutes), and repeats CI and any required review for that head. It tries at most three updates and does not update Renovate branches, drafts, conflicts, broken PRs or stacked PRs. Merge queues retain their existing integration behavior. If an update fails, its head never appears, or the branch remains behind, the PR is left unmerged.
+
 On truth-core every check on the head must be green before merging, enqueueing or arming auto-merge. For Codex-gated repositories add `--wait-review [seconds]` (default two hours): it requests an absent/stale current-head review once, re-requests a review stuck for an hour once, and stops on unanswered blocking findings (exit 1) or timeout (exit 2). Renovate PRs need no review. Do not start this wait as well as a separate PR watcher.
 
 ## Optional disposable-clone cleanup
