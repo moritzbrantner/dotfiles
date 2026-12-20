@@ -1,18 +1,19 @@
 # Owner questions and incorporation
 
-Approved process steering, 2026-10-17. Applies to `steer`, `tech-steer`, `grill`, `unblock` and live work-loop questions. [Flowcharts](human-steering-flowcharts.md).
+Approved process steering, 2026-10-17; decision authority refined by owner directive, 2026-12-02. Applies to `steer`, `tech-steer`, `grill`, `unblock` and live work-loop questions. [Flowcharts](human-steering-flowcharts.md).
 
 ## Decision authority
 
 - Apply repository instructions, installed conventions and approved decisions first; reuse settled preferences.
-- Ask about remaining user-facing behavior, workflow, appearance or scope, even when reversible. Also ask about consequential hard-to-reverse architecture, cross-repository ownership, money, licensing, privacy or private inputs.
-- Choose ordinary technical details and behavior-preserving repairs yourself. A recommendation or existing code does not approve new product intent.
+- Choose ordinary technical details, behavior-preserving repairs, and low-consequence reversible user-facing details within approved direction yourself (e.g. routine layout, polish, placement or tuning). Apply existing taste and constraints; use judgment rather than ask merely because alternatives exist.
+- Ask about material changes to approved behavior, scope, product identity, core workflows or gameplay; consequential architecture, cross-repository ownership, money, licensing, privacy or private inputs still require owner judgment. Reversibility alone does not make a consequential choice routine.
+- A recommendation or existing code does not approve new product intent. Delegated details are implementation choices, not new owner-approved Atlas Decisions; mention material assumptions in the normal handoff when useful.
 - Propose a shared convention only when a local preference has useful broader scope; obtain owner approval for that scope before recording it globally.
-- Before reducing delivery to a smaller slice, propose the usable outcome and remaining obligations. Obtain owner approval unless that split is already approved.
+- Choose coherent implementation slices and PR sequencing without approval when the full approved outcome and remaining obligations stay intact. Ask before dropping, replacing or materially changing that outcome; keep undelivered requirements open.
 
 ## Conversation first
 
-Broad steering may approve “add export to the list” without settling every detail. Before affected implementation, the same worker investigates the selected issue and asks its remaining owner questions. No separate preparation agent, document or question quota.
+Broad steering may approve “add export to the list” without settling every detail. Before affected implementation, the worker investigates the selected issue, resolves delegated details and asks only remaining consequential owner questions. No separate preparation agent, document or question quota.
 
 Ask one focused question at a time, with plain-language outcomes and a grounded recommendation when useful. Broad and detailed steering work in any session, including voice.
 

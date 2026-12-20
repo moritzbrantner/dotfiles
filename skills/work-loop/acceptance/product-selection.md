@@ -11,6 +11,11 @@ Review these as instruction scenarios, not proof that an agent executed them.
 | Routine well-specified feature has no acceptance test | Implement directly; no synthetic acceptance author, tests-only commit, or browser test. |
 | Public fixture, dependency or tool is missing | Obtain/prepare it as issue work, without calling it an owner blocker. |
 | Unrelated Atlas Question remains unanswered | Implement the specified issue. |
+| Routine reversible UI detail within approved direction has multiple plausible choices | Choose a reasonable option using recorded preferences; no owner blocker or new Atlas Decision. |
+| A consequential product choice is reversible | Ask the owner; reversibility alone does not authorize changed intent. |
+| A coherent outcome needs several independently mergeable PRs | Deliver useful slices; use `Refs` until cumulative delivery is complete, then `Closes`; keep remaining scope open without split approval. |
+| One coherent PR completes two closely related issues | Link both with accurate closing or partial references; reconcile each independently after merge. |
+| Owner specifies the next eligible issue after current work | Honor that explicit sequence, then return to the existing selection rule. |
 | Private input, permission or consequential owner choice is indispensable | Record the exact blocker and work another eligible issue; ask only that owner question. |
 | Work needs another repository's capability | Use a native GitHub dependency and separate PR in its owning repository. |
 | User-facing feature merges without a browser or published-route check | Report implementation; mark the journey unverified. Do not invent a pass or reopen solely for missing voluntary verification. |

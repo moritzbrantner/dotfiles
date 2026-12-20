@@ -18,13 +18,12 @@ This repository owns personal, reusable development-environment preferences.
 
 ## Owner decision authority
 
-Owner decision, process steering Q1 (2026-10-17): **B — reserve unresolved user-facing behavior for the owner.**
+Owner directive (2026-12-02), refining process steering Q1 (2026-10-17): reserve consequential product choices for the owner; delegate routine reversible choices within approved intent.
 
 - Apply repository-local instructions, the repository's installed coding-agent-conventions, and approved product and technical decisions first. Use settled preferences without asking again.
-- If user-facing behavior, workflow, appearance or scope still has multiple plausible answers, ask the owner before choosing, even when the choice is reversible.
-- Agents choose technical implementation details and straightforward repairs that preserve approved behavior. A recommendation or existing code alone does not approve new product intent.
-- Preserve explicit owner decisions. The owner accepts the extra confirmations and expects recorded taste and preferences to be applied consistently.
-- Follow [owner questions and incorporation](docs/owner-questions.md): keep steering answers in conversation until the owner ends it or requests capture. Ask before broadening a local preference into a shared convention or reducing delivery to a smaller slice.
+- Apply the [decision authority rules](docs/owner-questions.md#decision-authority): choose routine, low-consequence reversible details within approved intent; ask about consequential or out-of-scope choices, even if technically reversible.
+- Preserve explicit owner decisions and recorded taste. A recommendation or existing code alone does not approve new product intent.
+- Follow [owner questions and incorporation](docs/owner-questions.md): keep steering answers in conversation until the owner ends it or requests capture. Ask before broadening a local preference into a shared convention or reducing the approved outcome; implementation sequencing does not require approval.
 
 ## Instruction baseline
 
