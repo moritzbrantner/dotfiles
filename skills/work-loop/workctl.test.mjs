@@ -673,12 +673,21 @@ process.stdout.write(JSON.stringify(value));
   }
 });
 
-function fakeGh(responses) {
+function fakeGh(responses, { base = "main", protection = null, rules = [] } = {}) {
   const calls = [];
   return {
     calls,
     run: (args) => {
       calls.push(args);
+      if (args[0] === "api" && /\/pulls\/\d+$/.test(args[1])) {
+        return ok({ base: { ref: base } });
+      }
+      if (args[0] === "api" && args[1].includes("/rules/branches/")) {
+        return ok([rules]);
+      }
+      if (args[0] === "api" && args[1].endsWith("/protection")) {
+        return protection ?? { status: 1, stdout: "", stderr: "gh: Branch not protected (HTTP 404)" };
+      }
       const next = responses.shift();
       return typeof next === "function" ? next(args) : next;
     },
@@ -747,6 +756,69 @@ test("wait pr falls back to all checks when none are required and goes green", a
   const result = await wait(parseWait(["pr", "zoo#7"]), { run: gh.run, ...clock() });
   assert.equal(result.exitCode, 0);
   assert.equal(result.state, "green");
+});
+
+test("wait pr does not report green until every configured required context appears", async () => {
+  const passing = [{ name: "corpus-and-lean", bucket: "pass" }];
+  const gh = fakeGh([
+    ok(passing),
+    ok([...passing, { name: "comparator", bucket: "pending" }]),
+    ok([...passing, { name: "comparator", bucket: "pass" }]),
+  ], {
+    base: "release/next",
+    protection: ok({ required_status_checks: { contexts: ["corpus-and-lean"] } }),
+    rules: [{
+      type: "required_status_checks",
+      parameters: { required_status_checks: [{ context: "comparator" }] },
+    }],
+  });
+  const result = await wait(parseWait(["pr", "zoo#7"]), { run: gh.run, ...clock() });
+  assert.equal(result.state, "green");
+  assert.ok(result.waitedSeconds > 0);
+  assert.deepEqual(result.checks, { "corpus-and-lean": "pass", comparator: "pass" });
+  assert.ok(gh.calls.some((args) => args[1]?.includes("release%2Fnext/protection")));
+});
+
+test("wait pr never falls back to unrelated checks when required contexts have not appeared", async () => {
+  const noChecks = () => ok([]);
+  const gh = fakeGh(Array.from({ length: 10 }, noChecks), {
+    protection: ok({ required_status_checks: { checks: [{ context: "merge-ready", app_id: 1 }] } }),
+  });
+  const result = await wait(parseWait(["pr", "zoo#7", "--timeout", "3"]), {
+    run: gh.run,
+    ...clock(),
+  });
+  assert.deepEqual([result.exitCode, result.state], [2, "timeout"]);
+  assert.ok(gh.calls.filter((args) => args[0] === "pr" && args[1] === "checks")
+    .every((args) => args.includes("--required")));
+});
+
+test("wait pr allChecks still requires the configured check to be reported as required", async () => {
+  const gh = fakeGh([
+    ok([{ name: "ci", bucket: "pass" }]),
+    ok([]),
+    ok([{ name: "ci", bucket: "pass" }]),
+    ok([{ name: "ci", bucket: "pass" }]),
+  ], {
+    rules: [{
+      type: "required_status_checks",
+      parameters: { required_status_checks: [{ context: "ci", integration_id: 1 }] },
+    }],
+  });
+  const result = await wait({ ...parseWait(["pr", "zoo#7"]), allChecks: true }, {
+    run: gh.run,
+    ...clock(),
+  });
+  assert.equal(result.state, "green");
+  assert.ok(result.waitedSeconds > 0);
+});
+
+test("wait pr fails closed when branch protection cannot be read", async () => {
+  const gh = fakeGh([ok([{ name: "ci", bucket: "pass" }])], {
+    protection: { status: 1, stdout: "", stderr: "gh: Resource not accessible (HTTP 403)" },
+  });
+  await assert.rejects(wait(parseWait(["pr", "zoo#7"]), { run: gh.run, ...clock() }),
+    /Resource not accessible/);
 });
 
 test("wait pr with allChecks reads every check, not only required ones", async () => {
@@ -845,7 +917,9 @@ function landStatus(overrides = {}) {
 }
 
 /** Fake gh for land/merge: tracks one PR; `onMerge`/`onEnqueue` mutate it like GitHub would. */
-function landGh(pr, { onMerge = () => {}, onEnqueue = () => {}, removal, runs = [] } = {}) {
+function landGh(pr, {
+  onMerge = () => {}, onEnqueue = () => {}, onUpdate = () => {}, removal, runs = [],
+} = {}) {
   const state = {
     id: "PR_1",
     state: "OPEN",
@@ -862,6 +936,7 @@ function landGh(pr, { onMerge = () => {}, onEnqueue = () => {}, removal, runs = 
     const query = args.find((arg) => arg.startsWith("query=")) ?? "";
     if (args[0] === "pr" && args[1] === "merge") onMerge(state, args);
     else if (query.includes("enqueuePullRequest")) onEnqueue(state, args);
+    else if (args[0] === "api" && args[1].endsWith("/update-branch")) onUpdate(state, args);
     else if (args[0] === "run" && args[1] === "list") return ok(runs);
     else if (query.includes("RemovedFromMergeQueueEvent"))
       return ok({
@@ -1216,6 +1291,89 @@ test("land stops on red checks without merging", async () => {
     merged: false,
   });
   assert.equal(merges(gh).length, 0);
+});
+
+function behindStatus(overrides = {}) {
+  return landStatus({
+    pr: { ...landStatus().pr, mergeable_state: "behind" },
+    state: "waiting",
+    reasons: ["mergeability behind"],
+    ...overrides,
+  });
+}
+
+const branchUpdates = (gh) => gh.calls.filter(
+  (args) => args[0] === "api" && args[1].endsWith("/update-branch"),
+);
+
+test("land updates a behind branch by expected SHA, waits for its new head and rechecks CI", async () => {
+  const gh = landGh({}, { onMerge: (pr) => void (pr.merged = true) });
+  const waitedHeads = [];
+  const result = await land(parseLand(["mmorpg#5"]), landDepsFor(gh, {
+    inspect: () => gh.state.headRefOid === "abc123"
+      ? behindStatus()
+      : landStatus({ head: gh.state.headRefOid }),
+    pause: async () => { gh.state.headRefOid = "def456"; },
+    waitChecks: async () => {
+      waitedHeads.push(gh.state.headRefOid);
+      return { exitCode: 0, state: "green" };
+    },
+  }));
+  assert.equal(result.merged, true);
+  assert.deepEqual(waitedHeads, ["abc123", "def456"]);
+  assert.deepEqual(branchUpdates(gh), [[
+    "api", "repos/moenarch-games/mmorpg/pulls/5/update-branch",
+    "--method", "PUT", "-f", "expected_head_sha=abc123",
+  ]]);
+  assert.equal(merges(gh)[0].at(-1), "def456");
+});
+
+test("land stops if the updated head fails CI", async () => {
+  const gh = landGh({}, { onUpdate: (pr) => void (pr.headRefOid = "def456") });
+  const waits = recordedChecks(
+    { exitCode: 0, state: "green" },
+    { exitCode: 1, state: "red", failing: ["ci"] },
+  );
+  const result = await land(parseLand(["mmorpg#5"]), landDepsFor(gh, {
+    status: behindStatus(), waitChecks: waits.waitChecks,
+  }));
+  assert.deepEqual([result.exitCode, result.state, result.merged], [1, "red", false]);
+  assert.equal(branchUpdates(gh).length, 1);
+  assert.equal(merges(gh).length, 0);
+});
+
+test("land bounds repeated branch updates and does not merge while still behind", async () => {
+  let count = 0;
+  const gh = landGh({}, { onUpdate: (pr) => void (pr.headRefOid = `head-${++count}`) });
+  const result = await land(parseLand(["mmorpg#5"]), landDepsFor(gh, {
+    inspect: () => behindStatus({ head: gh.state.headRefOid }),
+  }));
+  assert.deepEqual([result.exitCode, result.state, result.merged], [2, "timeout", false]);
+  assert.equal(branchUpdates(gh).length, 3);
+  assert.equal(merges(gh).length, 0);
+});
+
+test("land does not reuse green checks when GitHub accepts but never updates the branch", async () => {
+  const gh = landGh({});
+  const result = await land(parseLand(["mmorpg#5"]), landDepsFor(gh, {
+    status: behindStatus(), ...clock(),
+  }));
+  assert.deepEqual([result.exitCode, result.state, result.merged], [2, "timeout", false]);
+  assert.equal(branchUpdates(gh).length, 1);
+  assert.equal(merges(gh).length, 0);
+});
+
+test("land never updates a Renovate branch or a head changed since inspection", async () => {
+  for (const pr of [{ headRefName: "renovate/lock-file" }, { headRefOid: "other-head" }]) {
+    const gh = landGh(pr);
+    const result = await land(parseLand(["mmorpg#5"]), landDepsFor(gh, {
+      status: behindStatus(), policy: { autoMerge: true },
+    }));
+    assert.equal(result.state, "waiting");
+    assert.equal(result.merged, false);
+    assert.equal(branchUpdates(gh).length, 0);
+    assert.equal(merges(gh).length, 0);
+  }
 });
 
 test("land enables squash auto-merge where the repo allows it", async () => {

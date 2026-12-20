@@ -66,18 +66,12 @@ function api(endpoint, args = []) {
   return ghJson(["api", endpoint, ...args]);
 }
 
-function optionalApi(endpoint) {
-  const result = spawnSync(process.env.WORKCTL_GH ?? "gh", ["api", endpoint], {
-    encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
-  });
-  if (result.error) {
-    throw result.error;
-  }
+function optionalApi(endpoint, run = ghRaw, missing = /HTTP 404/i) {
+  const result = run(["api", endpoint]);
   if (result.status === 0) {
     return result.stdout.trim() ? JSON.parse(result.stdout) : null;
   }
-  if (/HTTP 404/i.test(result.stderr ?? "")) {
+  if (missing.test(result.stderr ?? "")) {
     return null;
   }
   throw new Error((result.stderr || result.stdout || `gh exited ${result.status}`).trim());
@@ -104,16 +98,15 @@ export function concatenatedJson(text) {
   return values;
 }
 
-function pages(endpoint) {
-  let result;
-  try {
-    result = api(endpoint, ["--paginate", "--slurp"]);
-  } catch (error) {
+function pages(endpoint, run = ghRaw) {
+  const result = run(["api", endpoint, "--paginate", "--slurp"]);
+  if (result.status !== 0 && /unknown flag: --slurp/.test(result.stderr)) {
     // gh before 2.48 has no --slurp; parse its page-by-page output instead.
-    if (!/unknown flag: --slurp/.test(error.message)) throw error;
-    return concatenatedJson(gh(["api", endpoint, "--paginate"]));
+    return concatenatedJson(checked(run(["api", endpoint, "--paginate"]), "gh api"));
   }
-  return Array.isArray(result) ? result : [];
+  const parsed = JSON.parse(checked(result, "gh api"));
+  if (!Array.isArray(parsed)) throw new Error(`Expected paginated array for ${endpoint}`);
+  return parsed;
 }
 
 function pageArrays(endpoint) {
@@ -794,6 +787,9 @@ const REVIEW_STUCK_MS = 3600_000;
 // A queued PR must stay out of the queue this long before land reports it ejected, so GitHub's
 // state can settle right after enqueueing and during the merge itself.
 const QUEUE_EJECTION_GRACE_MS = 60_000;
+const MAX_BRANCH_UPDATES = 3;
+const BRANCH_UPDATE_PROBES = 24;
+const BRANCH_UPDATE_POLL_MS = 5000;
 
 export function parseLand(args) {
   const spec = {
@@ -1037,6 +1033,37 @@ export async function land(spec, deps = landDeps()) {
   return { ...result, warning: `clone ${spec.clone} is not under ${deps.cloneRoot}; not deleted` };
 }
 
+// The REST update-branch operation merges the base into the head, never rebases
+// or force-pushes, and rejects a concurrent change to the expected head.
+async function updateBehindBranch(spec, status, deps) {
+  const current = prState(spec, deps.run);
+  const stop = (exitCode, state, reason) => ({ exitCode, state, reason });
+  if (isRenovate(status.pr) || current.headRefName?.startsWith("renovate/")) {
+    return stop(0, "waiting", "Renovate must update its own branch");
+  }
+  if (current.state !== "OPEN" || current.merged || current.isInMergeQueue) {
+    return stop(0, "waiting", "PR is no longer an open, unqueued branch");
+  }
+  if (!current.headRefName || current.headRefOid !== status.head || !status.head) {
+    return stop(0, "waiting", "PR head changed before branch update");
+  }
+  const endpoint = `repos/${spec.owner}/${spec.repo}/pulls/${spec.number}/update-branch`;
+  const update = deps.run(["api", endpoint, "--method", "PUT", "-f", `expected_head_sha=${status.head}`]);
+  if (update.status !== 0) {
+    return stop(1, "waiting", update.stderr || `Branch update failed (exit ${update.status})`);
+  }
+  // A 202 response is acceptance, not completion. Do not reuse the old head's green checks.
+  for (let probe = 0; probe <= BRANCH_UPDATE_PROBES; probe += 1) {
+    if (probe) await deps.pause(BRANCH_UPDATE_POLL_MS);
+    const pr = prState(spec, deps.run);
+    if (pr.state !== "OPEN" || pr.merged || pr.isInMergeQueue) {
+      return stop(0, "waiting", "PR closed or entered the queue during branch update");
+    }
+    if (pr.headRefOid && pr.headRefOid !== status.head) return { head: pr.headRefOid };
+  }
+  return stop(2, "timeout", "Updated PR head did not appear within two minutes");
+}
+
 async function landPr(spec, deps) {
   const { target, owner, repo, number } = spec;
   const done = async (exitCode, result, landed, waitOptions) => {
@@ -1097,26 +1124,73 @@ async function landPr(spec, deps) {
 
   let status = deps.inspect(target);
   let reviewWait = null;
-  if (spec.waitReviewMs && codexGateReason(status.repo, status.review, status.pr)) {
-    const waited = await awaitReview(spec, status, deps);
-    if (waited.result) return waited.result;
-    ({ status, reviewWait } = waited);
+  let policy;
+  let branchUpdates = 0;
+  let updatedHead = null;
+  const notReady = () => ({
+    ...compact(status),
+    merged: false,
+    ...(reviewWait ? { reviewWait } : {}),
+  });
+  const allGreen = () => ALL_CHECKS_GREEN_REPOS.has(status.repo);
+  for (;;) {
+    if (status.pr.mergeable_state === "behind") {
+      policy = deps.policy(status.owner, status.repo, status.pr.base.ref);
+      // A merge queue owns its integration base; do not mutate a PR that will use one.
+      if (!policy.queue) {
+        if (
+          status.pr.state !== "open" ||
+          status.pr.draft ||
+          status.pr.mergeable !== true ||
+          status.state === "broken" ||
+          status.checks.state === "skipped"
+        ) {
+          return done(0, notReady(), false);
+        }
+        if (branchUpdates >= MAX_BRANCH_UPDATES) {
+          return done(2, { ...notReady(), state: "timeout", reason: "Branch still behind after three updates" }, false);
+        }
+        const updated = await updateBehindBranch(spec, status, deps);
+        if (!updated.head) {
+          const { exitCode, ...result } = updated;
+          return done(exitCode, { ...notReady(), ...result }, false);
+        }
+        branchUpdates += 1;
+        updatedHead = updated.head;
+        reviewWait = null;
+        const checks = await waitChecks(false);
+        if (checks) return checks;
+        status = deps.inspect(target);
+        if (status.head !== updatedHead) {
+          return done(0, { ...notReady(), state: "waiting", reason: "Updated head changed or is not visible to inspection" }, false);
+        }
+        continue;
+      }
+    }
+
+    if (spec.waitReviewMs && codexGateReason(status.repo, status.review, status.pr)) {
+      const waited = await awaitReview(spec, status, deps);
+      if (waited.result) return waited.result;
+      ({ status, reviewWait } = waited);
+    }
+    policy = deps.policy(status.owner, status.repo, status.pr.base.ref);
+    if ((allGreen() || (!policy.queue && !policy.autoMerge)) && status.checks.state === "pending") {
+      // Direct merges wait for pending checks; all-green repos also wait before auto-merge/queue.
+      const all = await waitChecks(true);
+      if (all) return { ...all, ...(all.exitCode === 1 ? { state: "broken" } : {}), ...(reviewWait ? { reviewWait } : {}) };
+      status = deps.inspect(target);
+    }
+    if (updatedHead && status.head !== updatedHead) {
+      return done(0, { ...notReady(), state: "waiting", reason: "PR head changed after branch update" }, false);
+    }
+    if (allGreen() && status.checks.state === "failed") {
+      return done(1, { ...notReady(), state: "broken" }, false);
+    }
+    // The base can advance while a review or non-required checks are running.
+    if (status.pr.mergeable_state === "behind" && !policy.queue) continue;
+    break;
   }
   const waitedFor = reviewWait ? { reviewWait } : {};
-  const policy = deps.policy(status.owner, status.repo, status.pr.base.ref);
-  const notReady = () => ({ ...compact(status), merged: false, ...waitedFor });
-  const allGreen = ALL_CHECKS_GREEN_REPOS.has(status.repo);
-  if ((allGreen || (!policy.queue && !policy.autoMerge)) && status.checks.state === "pending") {
-    // A direct merge also waits for non-required checks that still block mergeability (for
-    // example truth-core's comparator jobs). Elsewhere the queue and auto-merge wait on GitHub's
-    // side, but they only wait for required checks, so all-green repos wait here first.
-    const all = await waitChecks(true);
-    if (all) return { ...all, ...(all.exitCode === 1 ? { state: "broken" } : {}), ...waitedFor };
-    status = deps.inspect(target);
-  }
-  if (allGreen && status.checks.state === "failed") {
-    return done(1, { ...notReady(), state: "broken" }, false);
-  }
   const base = { pr: status.target, head: status.head, ...waitedFor };
 
   if (policy.queue || policy.autoMerge) {
@@ -1320,34 +1394,97 @@ function ghRaw(args) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Checks of a PR as `{ name: bucket }`: required checks, or all checks when none are required
- * (or when `all` is set).
- */
-function prChecks(owner, repo, number, run = ghRaw, all = false) {
-  for (const extra of all ? [[]] : [["--required"], []]) {
-    const args = ["pr", "checks", String(number), "-R", `${owner}/${repo}`, ...extra];
-    let result = run([...args, "--json", "name,bucket"]);
-    let checks = null;
-    if (/unknown flag: --json/.test(result.stderr)) {
-      // Older gh lacks `pr checks --json`; its non-TTY output is `name\tbucket\telapsed\turl`
-      // and it exits non-zero while checks are pending or failing.
-      result = run(args);
-      checks = result.stdout
-        .split("\n")
-        .map((line) => line.split("\t"))
-        .filter((fields) => fields.length >= 2 && fields[0])
-        .map(([name, bucket]) => ({ name, bucket }));
-      if (!checks.length) checks = null;
-    } else if (result.stdout.startsWith("[")) {
-      checks = JSON.parse(result.stdout);
+/** Names from classic branch protection and all effective branch rulesets. */
+function requiredCheckNames(owner, repo, number, run) {
+  const prefix = `repos/${owner}/${repo}`;
+  const pr = JSON.parse(checked(run(["api", `${prefix}/pulls/${number}`]), "gh api"));
+  if (!pr?.base?.ref) throw new Error("Cannot determine PR base branch");
+  const base = encodeURIComponent(pr.base.ref);
+  const protection = optionalApi(
+    `${prefix}/branches/${base}/protection`,
+    run,
+    /Branch not protected.*HTTP 404/i,
+  );
+  const rulePages = pages(`${prefix}/rules/branches/${base}?per_page=100`, run);
+  if (!rulePages.every(Array.isArray)) throw new Error("Invalid branch rules response");
+  const names = new Set();
+  const add = (name) => {
+    if (typeof name !== "string" || !name) throw new Error("Invalid required check context");
+    names.add(name);
+  };
+  const classic = protection?.required_status_checks;
+  for (const context of classic?.contexts ?? []) add(context);
+  for (const check of classic?.checks ?? []) add(check.context);
+  for (const rule of rulePages.flat()) {
+    if (rule.type !== "required_status_checks") continue;
+    if (!Array.isArray(rule.parameters?.required_status_checks)) {
+      throw new Error("Invalid required status checks ruleset");
     }
-    if (checks?.length) return Object.fromEntries(checks.map((c) => [c.name, c.bucket]));
-    if (!checks && result.status !== 0 && !/no (required )?checks reported/i.test(result.stderr)) {
-      throw new Error(result.stderr || `gh pr checks exited ${result.status}`);
+    for (const check of rule.parameters.required_status_checks) add(check.context);
+  }
+  return names;
+}
+
+function reportedPrChecks(owner, repo, number, run, required) {
+  const args = ["pr", "checks", String(number), "-R", `${owner}/${repo}`];
+  if (required) args.push("--required");
+  let result = run([...args, "--json", "name,bucket"]);
+  let checks = null;
+  if (/unknown flag: --json/.test(result.stderr)) {
+    // Older gh lacks the JSON flag; read its tab-separated non-TTY output.
+    result = run(args);
+    checks = result.stdout
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .filter((fields) => fields.length >= 2 && fields[0])
+      .map(([name, bucket]) => ({ name, bucket }));
+    if (!checks.length) checks = null;
+  } else if (result.stdout.startsWith("[")) {
+    checks = JSON.parse(result.stdout);
+  }
+  if (!checks && result.status !== 0 && !/no (required )?checks reported/i.test(result.stderr)) {
+    throw new Error(result.stderr || `gh pr checks exited ${result.status}`);
+  }
+  return checks ?? [];
+}
+
+// A status and a check run can share a name; a passing one must not hide a failure.
+function checkBuckets(checks) {
+  const severity = { pass: 0, skipping: 0, pending: 1, fail: 2, cancel: 2 };
+  const buckets = new Map();
+  for (const { name, bucket } of checks) {
+    const next = Object.hasOwn(severity, bucket) ? bucket : "pending";
+    if (!buckets.has(name) || severity[next] > severity[buckets.get(name)]) {
+      buckets.set(name, next);
     }
   }
-  return {};
+  return Object.fromEntries(buckets);
+}
+
+/**
+ * Required checks, or all checks when none are required (or when all is set).
+ * Only resolve the required names when a probe could otherwise report success or no checks.
+ */
+function prChecks(owner, repo, number, run = ghRaw, all = false) {
+  const reported = reportedPrChecks(owner, repo, number, run, !all);
+  const buckets = checkBuckets(reported);
+  if (Object.values(buckets).some((bucket) => bucket !== "pass" && bucket !== "skipping")) {
+    return buckets;
+  }
+  const expected = requiredCheckNames(owner, repo, number, run);
+  if (!all && !reported.length && !expected.size) {
+    return checkBuckets(reportedPrChecks(owner, repo, number, run, false));
+  }
+  // GitHub filters reported required checks. In all-check mode, a non-required
+  // check with the same name must not satisfy a missing required context.
+  const required = all && expected.size
+    ? reportedPrChecks(owner, repo, number, run, true)
+    : reported;
+  const names = new Set(required.map((check) => check.name));
+  const missing = [...expected]
+    .filter((name) => !names.has(name))
+    .map((name) => ({ name, bucket: "pending" }));
+  return checkBuckets([...reported, ...required, ...missing]);
 }
 
 function processAlive(pid) {
