@@ -4,7 +4,8 @@ Several agents share this computer, and CI on GitHub repeats most checks anyway.
 
 ## CI is the gate: push early
 
-- Before pushing, run the formatter and the focused tests of what you changed. Then push, open the pull request and let CI run the full suites. Do not run whole test suites, browser suites or the CI workflow locally first.
+- Before pushing, run the formatter and make sure the change compiles or type-checks. Then push, open the pull request and let CI run the full suites. Do not run whole test suites, browser suites or the CI workflow locally first.
+- Whether to run the focused tests and lints of the change first depends on load and urgency. Busy (`cat /proc/loadavg`: first number at or above `nproc`): leave them to CI and do not wait for the load to drop. Room: run them. Urgent (something is broken for users, or the owner is waiting for the answer): run the one test that answers it, whatever the load.
 - When CI fails, start from its log and reproduce only the failing check. Collect fixes into one push instead of pushing once per attempt.
 - Go on with other work while CI runs.
 - Pushing early does not mean merging early: merge only when the required checks are green, or every check where none are required. Say what you did not verify.
