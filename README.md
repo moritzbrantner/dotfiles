@@ -81,6 +81,20 @@ node scripts/link-home.mjs
 
 The linker is intentionally non-destructive: it refuses to replace an existing file or unrelated symlink.
 
+## Rules and limits for every agent session
+
+- `agent/AGENTS.md` — rules that apply in every repository: push early and let CI run the full checks, queue heavy work.
+- `bin/heavy` — runs a command in one of two machine-wide slots at lower priority; further commands wait their turn. `heavy --gpu` also takes the only GPU slot.
+- `bin/cargo` — sends every Cargo command that compiles or tests through `heavy`, whoever starts it.
+
+The bootstrap does not install these, because a machine may have its own `heavy`. Link them from this checkout; `~/.local/bin` must come before `~/.cargo/bin` on `PATH`:
+
+```sh
+ln -s "$PWD/agent/AGENTS.md" ~/.claude/CLAUDE.md
+ln -s "$PWD/agent/AGENTS.md" ~/.codex/AGENTS.md
+ln -s "$PWD/bin/heavy" "$PWD/bin/cargo" ~/.local/bin/
+```
+
 ## Project coding preferences
 
 - `.oxfmtrc.json` — Oxfmt formatting defaults with deterministic import sorting.

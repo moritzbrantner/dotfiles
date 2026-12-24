@@ -6,7 +6,10 @@ for (const [command, args] of [
   ["node", ["--test", "scripts/bootstrap.test.mjs"]],
   ["node", ["--test", "scripts/install-mise-recursive.test.mjs"]],
   ...(process.platform === "linux"
-    ? [["node", ["--test", "scripts/disk-maintenance.test.mjs"]]]
+    ? [
+        ["node", ["--test", "scripts/disk-maintenance.test.mjs"]],
+        ["node", ["--test", "scripts/heavy.test.mjs"]],
+      ]
     : []),
   ["git", ["diff", "--check"]],
   ["git", ["diff", "--cached", "--check"]],

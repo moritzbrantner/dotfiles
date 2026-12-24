@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Cargo commands that compile or run tests take a slot of `heavy`. Everything
+# else, `cargo run` included (it may be a server), goes straight to Cargo.
+set -euo pipefail
+
+self=$(realpath "${BASH_SOURCE[0]}")
+real=
+IFS=: read -ra directories <<<"$PATH"
+for directory in "${directories[@]}"; do
+  candidate=${directory:-.}/cargo
+  if [[ -f $candidate && -x $candidate && ! $candidate -ef $self ]]; then
+    real=$candidate
+    break
+  fi
+done
+if [[ -z $real ]]; then
+  echo "cargo: no Cargo on PATH besides $self" >&2
+  exit 127
+fi
+
+subcommand=
+skip=
+for argument in "$@"; do
+  if [[ -n $skip ]]; then skip=; continue; fi
+  case $argument in
+    -C | -Z | --config | --color) skip=1 ;;
+    -* | +*) ;;
+    *) subcommand=$argument; break ;;
+  esac
+done
+
+case $subcommand in
+  b | build | c | check | clippy | d | doc | t | test | bench | nextest | rustc | rustdoc | \
+    fix | install | package | publish | miri | llvm-cov | mutants | hack | fuzz)
+    exec "$(dirname "$self")/heavy" "$real" "$@" ;;
+esac
+exec "$real" "$@"
