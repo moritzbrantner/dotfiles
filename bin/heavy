@@ -1,0 +1,138 @@
+#!/usr/bin/env -S python3 -I
+"""heavy [--gpu] <command> [args...]
+
+Run a CPU-heavy command in one of a few machine-wide slots, at lower priority.
+Waits, first come first served, until a slot is free. --gpu additionally takes
+the only GPU slot. A command started inside a running heavy command needs no
+further slot. HEAVY_SLOTS changes the number of slots (default 2).
+"""
+import fcntl
+import os
+import pwd
+import signal
+import subprocess
+import sys
+import time
+
+DIRECTORY = os.environ.get("HEAVY_DIR") or os.path.join(
+    pwd.getpwuid(os.getuid()).pw_dir, ".cache", "heavy"
+)
+
+
+def process(pid):
+    """Parent and start time, which together with the pid identify a process."""
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            fields = stat.read().rpartition(")")[2].split()
+        return int(fields[1]), fields[19]
+    except (OSError, IndexError, ValueError):
+        return 0, ""
+
+
+def ancestors():
+    # Environment variables would not do: some tools clear them for their children.
+    found, pid = set(), os.getppid()
+    while pid > 1:
+        parent, start = process(pid)
+        found.add(f"{pid} {start}")
+        pid = parent
+    return found
+
+
+def holder(name):
+    try:
+        with open(os.path.join(DIRECTORY, name)) as file:
+            identity, _, command = file.read().partition("\n")
+    except OSError:
+        return "", ""
+    pid, _, start = identity.partition(" ")
+    if not pid.isdigit() or process(int(pid))[1] != start:
+        return "", ""
+    return identity, command
+
+
+def open_lock(name):
+    return open(os.path.join(DIRECTORY, name), "a+")
+
+
+def acquire(names, command):
+    """Take any one of the named slots, in order of arrival."""
+    announced = False
+
+    def announce():
+        running = [text for _, text in map(holder, names) if text]
+        print(
+            "heavy: waiting for a free slot. Running: " + ("; ".join(running) or "unknown"),
+            file=sys.stderr,
+            flush=True,
+        )
+
+    with open_lock(f"{names[0]}.queue") as queue:
+        try:
+            fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            announce()
+            announced = True
+            fcntl.flock(queue, fcntl.LOCK_EX)
+        while True:
+            for name in names:
+                slot = open_lock(name)
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    slot.close()
+                    continue
+                slot.truncate(0)
+                slot.write(f"{os.getpid()} {process(os.getpid())[1]}\n{command[:120]}")
+                slot.flush()
+                return slot
+            if not announced:
+                announce()
+                announced = True
+            time.sleep(0.2)
+
+
+def main():
+    arguments = sys.argv[1:]
+    gpu = arguments[:1] == ["--gpu"]
+    if gpu:
+        arguments = arguments[1:]
+    if arguments[:1] == ["--"]:
+        arguments = arguments[1:]
+    if not arguments or arguments[0] in ("-h", "--help"):
+        print(__doc__.strip(), file=sys.stderr if not arguments else sys.stdout)
+        return 0 if arguments else 2
+    count = os.environ.get("HEAVY_SLOTS", "2")
+    if not count.isdigit() or int(count) < 1:
+        print("heavy: HEAVY_SLOTS must be a positive number", file=sys.stderr)
+        return 2
+
+    os.makedirs(DIRECTORY, exist_ok=True)
+    slots = [f"slot-{index}" for index in range(1, int(count) + 1)]
+    known = [name for name in os.listdir(DIRECTORY) if name.startswith("slot-") and name[5:].isdigit()]
+    above, command, locks = ancestors(), " ".join(arguments), []
+    # Always the slot before the GPU, so that two commands never wait for each other.
+    nested = any(holder(name)[0] in above for name in known)
+    if not nested:
+        locks.append(acquire(slots, command))
+        os.nice(5)
+    if gpu and holder("gpu")[0] not in above:
+        locks.append(acquire(["gpu"], command))
+
+    try:
+        if not locks:
+            os.execvp(arguments[0], arguments)
+        child = subprocess.Popen(arguments)
+    except OSError as error:
+        print(f"heavy: {arguments[0]}: {error.strerror}", file=sys.stderr)
+        return 127 if isinstance(error, FileNotFoundError) else 126
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, lambda number, _: child.send_signal(number))
+    # The terminal sends these to the child as well; keep the slot until it is gone.
+    for name in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(name, lambda *_: None)
+    status = child.wait()
+    return status if status >= 0 else 128 - status
+
+
+sys.exit(main())
