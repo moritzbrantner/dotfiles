@@ -76,6 +76,20 @@ def command(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=120, **kwargs)
 
 
+def mapped_paths(lines):
+    """Keep the searchable part of each mapping once per process.
+
+    Every lookup starts with an absolute path. Nothing before the first
+    slash can match, and separate segments often map the same file.
+    """
+    paths = {}
+    for line in lines:
+        start = line.find("/")
+        if start >= 0:
+            paths[line[start:]] = None
+    return "".join(paths)
+
+
 def processes():
     """Inspection failure for a live same-user process prevents destructive work."""
     result = []
@@ -98,7 +112,8 @@ def processes():
                         refs.append(os.readlink(fd))
                     except FileNotFoundError:
                         pass  # File descriptor closed during inspection.
-                maps = (entry / "maps").read_text()
+                with (entry / "maps").open() as mappings:
+                    maps = mapped_paths(mappings)
             except PermissionError:
                 # Linux deliberately hides these for service managers, credential
                 # agents and sandboxed browser children. Keep their visible argv;

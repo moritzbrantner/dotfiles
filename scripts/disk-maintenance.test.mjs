@@ -732,3 +732,20 @@ test("a running verification command is stopped and cleaned when free-space rese
   assert.equal(existsSync(child.target), false, "reserve breach left generated outputs");
   assert.throws(() => process.kill(child.pid, 0), "command remained alive after reserve breach");
 });
+
+test("process snapshots retain mapped paths once and protect mapped outputs", () => {
+  const result = spawnSync("python3", ["-c", String.raw`
+import runpy, sys
+module = runpy.run_path(sys.argv[1])
+rows = ["001-002 rw-p 0 00:00 0\n", "002-003 rw-p 0 00:00 0 [heap]\n"]
+for path in ["/tmp/a b/lib.so (deleted)", "/tmp/cache2/file", "/tmp/a b/lib.so (deleted)"]:
+    rows.append("003-004 r-xp 0 08:01 123 " + path + "\n")
+maps = module["mapped_paths"](iter(rows))
+assert maps.count("/tmp/a b/lib.so") == 1 and "heap" not in maps
+snapshot = [dict(pid=42, refs=[], argv=[], maps=maps, opaque=False)]
+for scope in ["/tmp/a b", "/tmp/cache2", "/tmp/cache", "/tmp/missing"]:
+    expected = 42 if scope + "/" in "".join(rows) else None
+    assert module["in_use"](scope, snapshot) == expected
+`, cli], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
