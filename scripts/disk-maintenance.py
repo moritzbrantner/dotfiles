@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+from stat import S_ISLNK
 import subprocess
 import sys
 import tempfile
@@ -158,7 +159,7 @@ def inventory(path):
         for name in [*dirs, *files]:
             item = Path(parent) / name
             stat = item.lstat()
-            if item.is_symlink():
+            if S_ISLNK(stat.st_mode):
                 # rmtree unlinks symlinks without following them, so they cannot widen deletion.
                 continue
             if name == ".git":
@@ -178,13 +179,15 @@ def raise_error(error):
 
 
 def owned_run(path):
+    if not path.name.startswith("run-"):
+        return None
     home = home_path()
     caches = {home / ".cache/coding-agent-builds",
               Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")) / "coding-agent-builds"}
     if path.parent not in caches:
         return None
     marker = path / ".disk-maintenance-run.json"
-    if not path.name.startswith("run-") or not marker.is_file():
+    if not marker.is_file():
         return None
     owner = json.loads(marker.read_text())
     if owner.get("schemaVersion") == 1 and owner.get("owner") == UNIT:
@@ -208,8 +211,10 @@ def discover(roots):
             path = Path(parent)
             dirs[:] = sorted(name for name in dirs if name not in PRUNE_DIRS and not (path / name).is_symlink())
             cargo_name = path.name in {"target", ".cargo-target"} or path.name.endswith("-target")
-            cargo_marker = (path / ".rustc_info.json").is_file() or (path / "debug/.cargo-lock").is_file()
-            if (cargo_name and cargo_marker) or owned_run(path):
+            cargo_output = cargo_name and (
+                (path / ".rustc_info.json").is_file() or (path / "debug/.cargo-lock").is_file()
+            )
+            if cargo_output or owned_run(path):
                 dirs.clear()
                 if path not in seen:
                     seen.add(path)

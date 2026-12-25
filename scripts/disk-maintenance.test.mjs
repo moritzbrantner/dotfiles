@@ -732,3 +732,33 @@ test("a running verification command is stopped and cleaned when free-space rese
   assert.equal(existsSync(child.target), false, "reserve breach left generated outputs");
   assert.throws(() => process.kill(child.pid, 0), "command remained alive after reserve breach");
 });
+
+test("discovery avoids unrelated Cargo probes and inventory reads each entry once", (t) => {
+  const { workspace } = fixture(t);
+  const result = spawnSync("python3", ["-c", String.raw`
+import runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+module = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2])
+source = root / "src"
+source.mkdir()
+target = root / "example-target"
+target.mkdir()
+marker = target / ".rustc_info.json"
+marker.touch()
+file = target / "object"
+file.write_bytes(b"object")
+(target / "alias").hardlink_to(file)
+(target / "external").symlink_to(source)
+with patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as probe:
+    assert list(module["discover"]([str(root)])) == [target]
+    assert [call.args[0] for call in probe.call_args_list] == [marker]
+with patch.object(Path, "is_symlink", autospec=True, side_effect=Path.is_symlink) as probe:
+    newest, size, locks = module["inventory"](target)
+    probe.assert_not_called()
+assert size == (file.stat().st_blocks + marker.stat().st_blocks) * 512
+assert not locks
+`, cli, workspace], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
