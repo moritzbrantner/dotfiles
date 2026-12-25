@@ -136,3 +136,24 @@ test("a CPU holder can request the GPU while a GPU job waits for its slot", asyn
   writeFileSync(join(home, "go"), "");
   assert.deepEqual(await Promise.all([first.done, second.done]), [0, 0]);
 });
+
+test("cargo compiles through sccache where it is installed", (t) => {
+  const home = directory(t);
+  const bin = join(home, "real");
+  const tools = join(home, "tools");
+  mkdirSync(bin);
+  mkdirSync(tools);
+  writeFileSync(join(bin, "cargo"), '#!/bin/sh\necho "${RUSTC_WRAPPER-none} ${SCCACHE_CACHE_SIZE-none}"\n');
+  chmodSync(join(bin, "cargo"), 0o755);
+  writeFileSync(join(tools, "sccache"), "#!/bin/sh\n");
+  chmodSync(join(tools, "sccache"), 0o755);
+  const run = (path, extra = {}) => spawnSync(cargo, ["metadata"], {
+    env: { PATH: `${path}:/usr/bin:/bin`, HEAVY_DIR: join(home, "slots"), ...extra }, encoding: "utf8",
+  }).stdout;
+  assert.equal(run(bin), "none none\n");
+  assert.equal(run(`${bin}:${tools}`), `${join(tools, "sccache")} 30G\n`);
+  assert.equal(run(`${bin}:${tools}`, { SCCACHE_CACHE_SIZE: "5G" }), `${join(tools, "sccache")} 5G\n`);
+  assert.equal(run(`${bin}:${tools}`, { CARGO_COMPILE_CACHE: "off" }), "none none\n");
+  assert.equal(run(`${bin}:${tools}`, { RUSTC_WRAPPER: "" }), " none\n");
+  assert.equal(run(`${bin}:${tools}`, { CARGO_BUILD_RUSTC_WRAPPER: "other" }), "none none\n");
+});

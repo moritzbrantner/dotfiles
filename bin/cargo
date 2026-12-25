@@ -18,6 +18,14 @@ if [[ -z $real ]]; then
   exit 127
 fi
 
+# Where sccache is installed, fresh checkouts take their dependencies from its
+# cache instead of compiling them again. CARGO_COMPILE_CACHE=off leaves it out.
+if [[ -z ${RUSTC_WRAPPER+set} && -z ${CARGO_BUILD_RUSTC_WRAPPER+set} &&
+  ${CARGO_COMPILE_CACHE:-on} != off ]] && cache=$(command -v sccache); then
+  export RUSTC_WRAPPER=$cache
+  export SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-30G}
+fi
+
 subcommand=
 skip=
 for argument in "$@"; do
