@@ -108,3 +108,31 @@ test("cargo takes a slot only for commands that compile", (t) => {
   assert.equal(run("+nightly", "--color", "always", "test", "-p", "a b").stdout, "+nightly --color always test -p a b\n");
   assert.equal(existsSync(join(slots, "slot-1")), true);
 });
+
+test("a second GPU request leaves the other slot available for CPU work", async (t) => {
+  const home = directory(t);
+  const first = start(home, ["--gpu", ...hold(home, "a")]);
+  await until(() => existsSync(join(home, "a")));
+  const second = start(home, ["--gpu", "touch", join(home, "b")]);
+  await until(() => second.errors.includes("waiting for a free slot"));
+  const cpu = start(home, ["touch", join(home, "cpu")]);
+  try {
+    await until(() => existsSync(join(home, "cpu")) || cpu.errors.includes("waiting for a free slot"));
+    assert.equal(existsSync(join(home, "cpu")), true);
+    assert.equal(existsSync(join(home, "b")), false);
+  } finally {
+    writeFileSync(join(home, "go"), "");
+    assert.deepEqual(await Promise.all([first.done, second.done, cpu.done]), [0, 0, 0]);
+  }
+});
+
+test("a CPU holder can request the GPU while a GPU job waits for its slot", async (t) => {
+  const home = directory(t);
+  const env = { HEAVY_SLOTS: "1" };
+  const first = start(home, ["sh", "-c", `${hold(home, "a")[2]}; exec "$1" --gpu true`, "sh", heavy], env);
+  await until(() => existsSync(join(home, "a")));
+  const second = start(home, ["--gpu", "true"], env);
+  await until(() => second.errors.includes("waiting for a free slot"));
+  writeFileSync(join(home, "go"), "");
+  assert.deepEqual(await Promise.all([first.done, second.done]), [0, 0]);
+});

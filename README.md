@@ -84,7 +84,7 @@ The linker is intentionally non-destructive: it refuses to replace an existing f
 ## Rules and limits for every agent session
 
 - `agent/AGENTS.md` — rules that apply in every repository: push early and let CI run the full checks, queue heavy work.
-- `bin/heavy` — runs a command in one of two machine-wide slots at lower priority; further commands wait their turn. `heavy --gpu` also takes the only GPU slot.
+- `bin/heavy` — runs a command in one of two machine-wide slots at lower priority; further commands wait their turn. `heavy --gpu` also takes the only GPU slot. Top-level GPU jobs line up before requesting a CPU slot, so a backlog of renders leaves room for builds.
 - `bin/cargo` — sends every Cargo command that compiles or tests through `heavy`, whoever starts it.
 
 The bootstrap does not install these, because a machine may have its own `heavy`. Link them from this checkout; `~/.local/bin` must come before `~/.cargo/bin` on `PATH`:
@@ -94,6 +94,14 @@ ln -s "$PWD/agent/AGENTS.md" ~/.claude/CLAUDE.md
 ln -s "$PWD/agent/AGENTS.md" ~/.codex/AGENTS.md
 ln -s "$PWD/bin/heavy" "$PWD/bin/cargo" ~/.local/bin/
 ```
+
+### Cargo on shared machines
+
+The job queue limits whole commands. Cargo can still start a compiler per logical CPU inside each slot, and each Rust test binary has its own thread pool.
+
+For a shared host, [the optional Cargo configuration](.cargo/config.toml) sets two build jobs per command and two threads per standard Rust test binary. With two simultaneous builds this budgets four Cargo jobs. It does not cap memory, application threads or nextest workers. A clean build on an idle host can take longer.
+
+Use this as a user-level default in `$CARGO_HOME/config.toml` (normally `~/.cargo/config.toml`). If you already have a config, add only the missing keys under the existing tables and preserve your compiler cache. Bootstrap leaves it alone. Tune the values to the machine. Repository settings, `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` can override these defaults. For one run use `cargo test -j 4 -- --test-threads=1`.
 
 ## Project coding preferences
 

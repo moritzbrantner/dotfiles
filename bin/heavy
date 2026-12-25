@@ -80,8 +80,12 @@ def acquire(names, command):
                 try:
                     fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    slot.close()
-                    continue
+                    if len(names) > 1:
+                        slot.close()
+                        continue
+                    if not announced:
+                        announce()
+                    fcntl.flock(slot, fcntl.LOCK_EX)
                 slot.truncate(0)
                 slot.write(f"{os.getpid()} {process(os.getpid())[1]}\n{command[:120]}")
                 slot.flush()
@@ -111,9 +115,13 @@ def main():
     slots = [f"slot-{index}" for index in range(1, int(count) + 1)]
     known = [name for name in os.listdir(DIRECTORY) if name.startswith("slot-") and name[5:].isdigit()]
     above, command, locks = ancestors(), " ".join(arguments), []
-    # Always the slot before the GPU, so that two commands never wait for each other.
+    # Queue top-level GPU requests before spending a CPU slot. A CPU holder
+    # upgrading to GPU must bypass admission: the admitted job may need its
+    # slot. Both paths still take the actual GPU lock after the CPU slot.
     nested = any(holder(name)[0] in above for name in known)
     if not nested:
+        if gpu:
+            locks.append(acquire(["gpu-admission"], command))
         locks.append(acquire(slots, command))
         os.nice(5)
     if gpu and holder("gpu")[0] not in above:
