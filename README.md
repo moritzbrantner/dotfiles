@@ -95,6 +95,14 @@ ln -s "$PWD/agent/AGENTS.md" ~/.codex/AGENTS.md
 ln -s "$PWD/bin/heavy" "$PWD/bin/cargo" ~/.local/bin/
 ```
 
+### Cargo on shared machines
+
+The job queue limits whole commands. Cargo can still start a compiler per logical CPU inside each slot, and each Rust test binary has its own thread pool.
+
+For a shared host, [the optional Cargo configuration](.cargo/config.toml) sets two build jobs per command and two threads per standard Rust test binary. With two simultaneous builds this budgets four Cargo jobs. It does not cap memory, application threads or nextest workers. A clean build on an idle host can take longer.
+
+Use this as a user-level default in `$CARGO_HOME/config.toml` (normally `~/.cargo/config.toml`). If you already have a config, add only the missing keys under the existing tables and preserve your compiler cache. Bootstrap leaves it alone. Tune the values to the machine. Repository settings, `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` can override these defaults. For one run use `cargo test -j 4 -- --test-threads=1`.
+
 ## Project coding preferences
 
 - `.oxfmtrc.json` — Oxfmt formatting defaults with deterministic import sorting.
