@@ -1,0 +1,7 @@
+# Optional user-level defaults for a shared development machine.
+# Cargo schedules compilation and libtest schedules tests independently.
+[build]
+jobs = 2
+
+[env]
+RUST_TEST_THREADS = "2"
