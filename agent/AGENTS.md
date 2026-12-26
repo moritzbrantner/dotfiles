@@ -13,7 +13,7 @@ Several agents share this computer, and CI on GitHub repeats most checks anyway.
 
 - At most two heavy commands run at once on the whole machine. Cargo commands that compile or test already queue by themselves. Start other CPU-heavy work with `heavy <command>`: simulations, Playwright and full test suites, headless Blender builds, proofs, benchmarks, `cargo run` of anything that computes for long. With the GPU: `heavy --gpu <command>`.
 - Wrap the whole script, not each step inside it. Never wrap servers, watchers or loops that wait: they would block a slot.
-- `heavy: waiting for a free slot` is not a failure. Leave the command waiting in the background; do not start it a second time or work around the queue.
+- On a busy machine even a quick `cargo test` can wait minutes for its slot, so start it in the background from the outset. `heavy: waiting for a free slot` is not a failure: do not start the command a second time or work around the queue.
 - Size simulations and experiments to the question: a short run first, a long one only if it decides something.
 
 ## Do not sit and wait
