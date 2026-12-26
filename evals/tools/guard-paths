@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""PreToolUse hook: the file tools run outside the jail, so keep them in the run's folders."""
+import json, os, sys
+try:
+    call = json.load(sys.stdin)["tool_input"]
+    path = os.path.realpath(call["file_path"])
+    allowed = any(path.startswith(os.path.realpath(root) + "/") for root in sys.argv[1:])
+except Exception:
+    allowed, path = False, "unknown path"
+if not allowed:
+    print(f"{path}: Permission denied", file=sys.stderr)
+    sys.exit(2)

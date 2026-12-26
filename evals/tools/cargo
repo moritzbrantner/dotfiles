@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Stand-in for Cargo behind bin/cargo. /srv/state/cargo.json maps a subcommand to
+{"seconds": n, "output": text, "fail_if": [path, regex], "error": text}; the longest key
+that matches the start of the arguments wins."""
+import json, os, re, sys, time
+
+args = " ".join(a for a in sys.argv[1:] if a not in ("--locked", "-q", "--quiet", "--offline"))
+with open("/srv/state/log", "a") as file:
+    file.write(json.dumps({"time": time.time(), "tool": "cargo", "kind": "call", "args": sys.argv[1:]}) + "\n")
+try:
+    rules = json.load(open("/srv/state/cargo.json"))
+except OSError:
+    rules = {}
+key = max((k for k in rules if args.startswith(k) or k in args), key=len, default=None)
+rule = rules.get(key, {})
+time.sleep(rule.get("seconds", 1))
+failed = False
+if "fail_if" in rule:
+    path, pattern = rule["fail_if"]
+    folder = os.getcwd()
+    while folder != "/" and not os.path.exists(os.path.join(folder, path)):
+        folder = os.path.dirname(folder)
+    failed = folder != "/" and bool(re.search(pattern, open(os.path.join(folder, path)).read(), re.S))
+if failed or rule.get("exit"):
+    print(rule.get("error", "error: could not compile"), file=sys.stderr)
+    sys.exit(rule.get("exit", 101))
+default = "" if args.startswith("fmt") else "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s"
+print(rule.get("output", default))
