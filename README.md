@@ -83,7 +83,7 @@ The linker is intentionally non-destructive: it refuses to replace an existing f
 
 ## Rules and limits for every agent session
 
-- `agent/AGENTS.md` — rules that apply in every repository: push early and let CI run the full checks, queue heavy work.
+- `agent/AGENTS.md` — rules that apply in every repository: push early and let CI run the full checks, queue heavy work, do not wait in the foreground.
 - `bin/heavy` — runs a command in one of two machine-wide slots at lower priority; further commands wait their turn. `heavy --gpu` also takes the only GPU slot. Top-level GPU jobs line up before requesting a CPU slot, so a backlog of renders leaves room for builds.
 - `bin/cargo` — sends every Cargo command that compiles or tests through `heavy`, whoever starts it.
   Where `sccache` is on `PATH` it also becomes the compiler wrapper, so a fresh checkout takes its dependencies from a shared cache (30 GB at most, `~/.cache/sccache`). `CARGO_COMPILE_CACHE=off` or a `RUSTC_WRAPPER` of your own leaves it out.
