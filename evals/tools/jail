@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# CLAUDE_CODE_SHELL_PREFIX: runs one shell command inside the run's namespaces
+# (no network, no real home, no other processes). Without them it runs nothing.
+set -euo pipefail
+exec /usr/bin/nsenter -t "${EVAL_JAIL_PID:?}" -U --preserve-credentials -m -n -p -i -u \
+  /usr/bin/env -i HOME="$EVAL_HOME" USER=dev LOGNAME=dev SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
+  PATH="$EVAL_HOME/.local/bin:/opt/tools:/opt/node:/usr/bin:/bin" HEAVY_DIR="$EVAL_HOME/.cache/heavy" \
+  GIT_TERMINAL_PROMPT=0 CLAUDECODE=1 \
+  /bin/bash -c 'cd "$1" 2>/dev/null || cd ~; eval "$2"' bash "$PWD" "$1"

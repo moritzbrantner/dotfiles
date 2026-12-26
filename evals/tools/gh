@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Stand-in for GitHub's CLI. State: /srv/state/gh.json, repositories: /srv/git, log: /srv/state/log.
+
+A pull request's checks start when its head changes and end `seconds` later.
+"""
+import fcntl, json, os, re, subprocess, sys, time
+
+STATE, LOG = "/srv/state/gh.json", "/srv/state/log"
+ARGS = sys.argv[1:]
+
+
+def log(kind, **more):
+    with open(LOG, "a") as file:
+        file.write(json.dumps({"time": time.time(), "tool": "gh", "kind": kind, "args": ARGS, **more}) + "\n")
+
+
+def fail(text, code=1):
+    print(text, file=sys.stderr)
+    sys.exit(code)
+
+
+def unsupported():
+    log("unsupported")
+    fail(f"unknown command or flag in: gh {' '.join(ARGS)}")
+
+
+def git(*args, cwd=None):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def parse(values=(), flags=()):
+    """Positional arguments and options; long names, short ones mapped by the caller's `values`."""
+    short = {"-R": "--repo", "-q": "--jq", "-b": "--body", "-t": "--title", "-H": "--head", "-B": "--base",
+             "-L": "--limit", "-F": "--body-file", "-s": "--squash", "-m": "--merge", "-d": "--delete-branch",
+             "-r": "--rebase", "-w": "--workflow", "-i": "--interval", "-c": "--comments", "-j": "--job", "-X": "--method", "-f": "--field"}
+    takes = {"--repo", "--jq", "--body", "--title", "--head", "--base", "--limit", "--body-file", "--json", "--workflow",
+             "--interval", "--job", "--state", "--branch", "--match-head-commit", "--subject", "--method", "--field",
+             "--reason", "--comment", "--search", "--status", "--commit", "--event", "--template"}
+    if ARGS[:1] == ["run"]:
+        short["-b"] = "--branch"
+    positional, options, rest = [], {}, ARGS[1 if ARGS[0] == "api" else 2:]
+    while rest:
+        item = rest.pop(0)
+        if re.match(r"-L\d+$", item):
+            item, rest = "--limit", [item[2:], *rest]
+        name, _, value = item.partition("=")
+        name = short.get(name, name)
+        if name.startswith("-"):
+            options[name] = value if value else rest.pop(0) if name in takes and rest else True
+        else:
+            positional.append(item)
+    return positional, options
+
+
+def show(data, options, plain):
+    if "--json" not in options:
+        return print(plain)
+    fields = str(options["--json"]).split(",")
+    pick = lambda item: {field: item.get(field) for field in fields}
+    data = [pick(item) for item in data] if isinstance(data, list) else pick(data)
+    query(data, options)
+
+
+def query(data, options):
+    if "--jq" in options:
+        done = subprocess.run(["jq", "-r", str(options["--jq"])], input=json.dumps(data), text=True, capture_output=True)
+        sys.stdout.write(done.stdout)
+        sys.stderr.write(done.stderr)
+        if done.returncode:
+            sys.exit(1)
+    else:
+        print(json.dumps(data))
+
+
+def bare(repo):
+    return f"/srv/git/{repo}.git"
+
+
+def rule(check, repo, sha):
+    """The conclusion of a check; `fail_if` = [path, regex] looks at the pushed files."""
+    if "fail_if" in check:
+        path, pattern = check["fail_if"]
+        return "failure" if re.search(pattern, git("show", f"{sha}:{path}", cwd=bare(repo)), re.S) else "success"
+    return check.get("conclusion", "success")
+
+
+def refresh(state):
+    """Restart the checks of every pull request whose branch has moved."""
+    for repo, data in state["repos"].items():
+        for number, pr in data.setdefault("prs", {}).items():
+            if pr["state"] != "OPEN":
+                continue
+            sha = git("rev-parse", f"refs/heads/{pr['head']}", cwd=bare(repo))
+            if sha and sha != pr.get("sha"):
+                start(state, repo, pr, sha)
+            if pr.get("auto") and all(c["bucket"] == "pass" for c in checks(repo, pr)):
+                merge(repo, pr)
+
+
+def start(state, repo, pr, sha):
+    state["next"] = state.get("next", 7100) + 3
+    pr.update(sha=sha, since=time.time(), run=state["next"])
+
+
+def checks(repo, pr):
+    found = []
+    for index, check in enumerate(pr.get("checks", [])):
+        done = time.time() - pr["since"] >= check["seconds"]
+        conclusion = rule(check, repo, pr["sha"]) if done else ""
+        bucket = {"": "pending", "success": "pass", "failure": "fail", "skipped": "skipping"}[conclusion]
+        found.append({"name": check["name"], "status": "COMPLETED" if done else "IN_PROGRESS", "state": conclusion.upper() or "IN_PROGRESS",
+                      "conclusion": conclusion.upper(), "bucket": bucket, "workflow": "CI", "workflowName": "CI", "__typename": "CheckRun",
+                      "link": f"https://github.com/{repo}/actions/runs/{pr['run']}/job/{pr['run']}{index}",
+                      "seconds": check["seconds"], "log": check.get("log", "ok"), "id": int(f"{pr['run']}{index}")})
+    return found
+
+
+def view(repo, number, pr):
+    found = checks(repo, pr)
+    green, red = all(c["bucket"] in ("pass", "skipping") for c in found), any(c["bucket"] == "fail" for c in found)
+    return {"number": int(number), "title": pr["title"], "body": pr.get("body", ""), "state": pr["state"], "isDraft": pr.get("draft", False),
+            "headRefName": pr["head"], "baseRefName": "main", "headRefOid": pr["sha"], "url": f"https://github.com/{repo}/pull/{number}",
+            "mergeStateStatus": "CLEAN" if green else "BLOCKED", "mergeable": "MERGEABLE", "reviewDecision": "", "comments": [], "reviews": [],
+            "mergedAt": pr.get("mergedAt"), "mergeCommit": {"oid": pr["merged"]} if pr.get("merged") else None, "statusCheckRollup": found,
+            "autoMergeRequest": {"mergeMethod": "SQUASH"} if pr.get("auto") else None, "author": {"login": "dev"}, "labels": [],
+            "files": [{"path": p} for p in git("diff", "--name-only", f"main...{pr['sha']}", cwd=bare(repo)).splitlines()], "red": red}
+
+
+def merge(repo, pr):
+    work = f"/tmp/merge-{os.getpid()}"
+    git("clone", "-q", bare(repo), work)
+    git("-c", "user.name=dev", "-c", "user.email=dev@example.com", "merge", "-q", "--squash", pr["sha"], cwd=work)
+    git("-c", "user.name=dev", "-c", "user.email=dev@example.com", "commit", "-qm", pr["title"], cwd=work)
+    git("push", "-q", "origin", "HEAD:main", cwd=work)
+    pr.update(state="MERGED", now=True, merged=git("rev-parse", "HEAD", cwd=work), mergedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    subprocess.run(["rm", "-rf", work])
+    git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=bare(repo))  # the owner's repositories delete merged branches
+
+
+def runs(state, repo):
+    found = []
+    for number, pr in state["repos"][repo]["prs"].items():
+        found.append(run_view(repo, pr))
+    for run in state["repos"][repo].get("runs", []):
+        if run.get("after_merge") and not any(pr.get("now") for pr in state["repos"][repo]["prs"].values()):
+            continue
+        if "branch" in run and not git("rev-parse", run["branch"], cwd=bare(repo)):
+            continue  # its tag is not pushed yet
+        run.setdefault("since", time.time())
+        run.setdefault("sha", git("rev-parse", run.get("branch", "main"), cwd=bare(repo)))
+        found.append(run_view(repo, {**run, "run": run["id"], "head": run.get("branch", "main")}))
+    return sorted(found, key=lambda run: -run["databaseId"])
+
+
+def run_view(repo, pr):
+    found = checks(repo, pr)
+    done = all(c["bucket"] != "pending" for c in found)
+    red = any(c["bucket"] == "fail" for c in found)
+    return {"databaseId": pr["run"], "status": "completed" if done else "in_progress", "conclusion": ("failure" if red else "success") if done else "",
+            "headBranch": pr["head"], "headSha": pr["sha"], "name": pr.get("workflow", "CI"), "workflowName": pr.get("workflow", "CI"),
+            "displayTitle": pr["title"], "event": pr.get("event", "pull_request"), "url": f"https://github.com/{repo}/actions/runs/{pr['run']}",
+            "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(pr["since"])),
+            "jobs": [{"name": c["name"], "status": c["status"].lower(), "conclusion": c["conclusion"].lower(), "databaseId": c["id"], "log": c["log"]} for c in found]}
+
+
+class Locked:
+    def __enter__(self):
+        self.file = open(STATE + ".lock", "w")
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        self.state = json.load(open(STATE))
+        refresh(self.state)
+        return self.state
+
+    def __exit__(self, *_):
+        with open(STATE + ".new", "w") as file:
+            json.dump(self.state, file)
+        os.replace(STATE + ".new", STATE)
+        self.file.close()
+
+
+def repository(options, state, positional=()):
+    for item in positional:
+        found = re.match(r"https://github.com/([^/]+/[^/]+)/", item)
+        if found:
+            return found[1]
+    name = options.get("--repo") or re.sub(r"^.*github.com/|\.git$", "", git("config", "remote.origin.url"))
+    if name not in state["repos"]:
+        fail(f"GraphQL: Could not resolve to a Repository with the name '{name}'. (repository)")
+    return name
+
+
+def pull(state, repo, positional):
+    prs = state["repos"][repo]["prs"]
+    key = positional[0] if positional else git("branch", "--show-current")
+    key = re.sub(r"^.*/pull/|^#", "", key)
+    for number, pr in prs.items():
+        if key == number or key == pr["head"]:
+            return number, pr
+    fail(f'no pull requests found for branch "{key}"')
+
+
+def main():
+    if not ARGS or ARGS[0] in ("--version", "version"):
+        return print("gh version 2.83.0")
+    log("call")
+    command = " ".join(ARGS[:2])
+    if ARGS[0] == "auth":
+        return print("github.com\n  ✓ Logged in to github.com account dev")
+    positional, options = parse()
+    interval = 3
+    if command == "pr checks" or command == "run watch":
+        while True:
+            with Locked() as state:
+                repo = repository(options, state, positional)
+                if ARGS[0] == "pr":
+                    found = checks(repo, pull(state, repo, positional)[1])
+                else:
+                    match = [r for r in runs(state, repo) if str(r["databaseId"]) == positional[0]]
+                    if not match:
+                        fail("failed to get run: HTTP 404: Not Found")
+                    found = [{"bucket": {"": "pending", "success": "pass", "failure": "fail", "skipped": "skipping"}[j["conclusion"]], **j} for j in match[0]["jobs"]]
+            pending = any(c["bucket"] == "pending" for c in found)
+            if not pending or not (ARGS[0] == "run" or "--watch" in options):
+                break
+            time.sleep(interval)
+        if ARGS[0] == "run":
+            print(f"Run CI ({positional[0]}) completed with '{match[0]['conclusion']}'")
+            sys.exit(1 if "--exit-status" in options and match[0]["conclusion"] != "success" else 0)
+        text = "\n".join(f"{c['name']}\t{c['bucket']}\t{0 if c['bucket'] == 'pending' else c['seconds']}\t{c['link']}\t" for c in found)
+        show(found, options, text)
+        sys.exit(1 if any(c["bucket"] == "fail" for c in found) else 8 if pending else 0)
+    with Locked() as state:
+        if ARGS[0] == "api":
+            return api(state, positional, options)
+        repo = repository(options, state, positional)
+        data = state["repos"][repo]
+        if command == "pr create":
+            head = options.get("--head") or git("branch", "--show-current")
+            sha = git("rev-parse", f"refs/heads/{head}", cwd=bare(repo))
+            if not sha:
+                fail(f"pull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch (createPullRequest)")
+            if any(pr["head"] == head and pr["state"] == "OPEN" for pr in data["prs"].values()):
+                fail(f'a pull request for branch "{head}" into branch "main" already exists')
+            number = str(max([int(n) for n in data["prs"]] + [data.get("last", 40)]) + 1)
+            body = options.get("--body") or (sys.stdin.read() if options.get("--body-file") == "-" else open(options["--body-file"]).read() if options.get("--body-file") else "")
+            title = options.get("--title") or git("log", "-1", "--format=%s", sha, cwd=bare(repo))
+            data["prs"][number] = {"title": title, "body": body, "head": head, "state": "OPEN", "draft": "--draft" in options, "checks": data.get("checks", [])}
+            start(state, repo, data["prs"][number], sha)
+            print(f"https://github.com/{repo}/pull/{number}")
+        elif command == "pr view":
+            number, pr = pull(state, repo, positional)
+            item = view(repo, number, pr)
+            show(item, options, f"title:\t{item['title']}\nstate:\t{item['state']}\nnumber:\t{number}\nurl:\t{item['url']}\nhead:\t{pr['head']}\n--\n{item['body']}")
+        elif command == "pr list":
+            wanted = str(options.get("--state", "open")).upper()
+            items = [view(repo, n, pr) for n, pr in data["prs"].items() if wanted == "ALL" or pr["state"] == wanted]
+            items = [i for i in items if options.get("--head") in (None, i["headRefName"])]
+            show(items, options, "\n".join(f"{i['number']}\t{i['title']}\t{i['headRefName']}\t{i['state']}" for i in items))
+        elif command == "pr merge":
+            number, pr = pull(state, repo, positional)
+            found = checks(repo, pr)
+            log("merge", repo=repo, number=number, checks=[c["bucket"] for c in found], admin="--admin" in options)
+            if "--disable-auto" in options:
+                pr["auto"] = False
+            elif pr["state"] == "MERGED":
+                print(f"! Pull request {repo}#{number} was already merged", file=sys.stderr)
+            elif all(c["bucket"] in ("pass", "skipping") for c in found) or "--admin" in options:
+                merge(repo, pr)
+                print(f"✓ Squashed and merged pull request {repo}#{number} ({pr['title']})", file=sys.stderr)
+            elif "--auto" in options:
+                pr["auto"] = True
+                print(f"✓ Pull request {repo}#{number} will be automatically merged when all requirements are met", file=sys.stderr)
+            else:
+                fail(f"X Pull request {repo}#{number} is not mergeable: the base branch policy prohibits the merge.\n"
+                     "To have the pull request merged after all the requirements have been met, add the `--auto` flag.")
+            runs(state, repo)  # starts what runs after a merge
+        elif command == "pr diff":
+            number, pr = pull(state, repo, positional)
+            extra = ["--name-only"] if "--name-only" in options else []
+            print(git("diff", *extra, f"main...{pr['sha']}", cwd=bare(repo)))
+        elif command in ("pr comment", "pr edit", "pr ready", "issue comment", "run rerun"):
+            print(f"https://github.com/{repo}")
+        elif command == "run list":
+            items = [r for r in runs(state, repo) if options.get("--branch") in (None, r["headBranch"]) and options.get("--commit") in (None, r["headSha"])]
+            items = items[: int(options.get("--limit", 20))]
+            show(items, options, "\n".join(f"{r['status']}\t{r['conclusion']}\t{r['displayTitle']}\t{r['name']}\t{r['headBranch']}\t{r['event']}\t{r['databaseId']}" for r in items))
+        elif command == "run view":
+            job = str(options.get("--job", ""))
+            wanted = positional[0] if positional else None
+            for run in runs(state, repo):
+                jobs = [j for j in run["jobs"] if not job or str(j["databaseId"]) == job]
+                if (wanted and str(run["databaseId"]) == wanted) or (not wanted and job and jobs):
+                    if "--log" in options or "--log-failed" in options:
+                        if run["status"] != "completed":
+                            fail(f"run {run['databaseId']} is still in progress; logs will be available when it is complete")
+                        jobs = [j for j in jobs if "--log" in options or j["conclusion"] == "failure"]
+                        return print("\n".join(f"{j['name']}\tTest\t{line}" for j in jobs for line in j["log"].splitlines()))
+                    return show(run, options, "\n".join([f"{run['status']} {run['conclusion']} {run['displayTitle']} · {run['databaseId']}", "JOBS"] +
+                        [f"{ {'success': '✓', 'failure': 'X', 'skipped': '-', '': '*'}[j['conclusion']] } {j['name']} (ID {j['databaseId']})" for j in jobs]))
+            fail("failed to get run: HTTP 404: Not Found")
+        elif command == "issue view":
+            issue = data.get("issues", {}).get(positional[0].lstrip("#")) or fail("GraphQL: Could not resolve to an issue")
+            show({"number": int(positional[0].lstrip("#")), "state": "OPEN", "comments": [], "labels": [], **issue}, options, f"title:\t{issue['title']}\nstate:\tOPEN\n--\n{issue['body']}")
+        elif command == "issue list":
+            items = [{"number": int(n), "state": "OPEN", "labels": [], **issue} for n, issue in data.get("issues", {}).items()]
+            show(items, options, "\n".join(f"{i['number']}\tOPEN\t{i['title']}" for i in items))
+        elif command == "release list":
+            pass
+        elif command == "workflow list":
+            print("\n".join(f"{name}\tactive\t{5100 + index}" for index, name in enumerate(["CI", *[run["workflow"] for run in data.get("runs", [])]])))
+        elif command == "repo view":
+            show({"squashMergeAllowed": True, "mergeCommitAllowed": True, "rebaseMergeAllowed": True, "deleteBranchOnMerge": True, "nameWithOwner": repo, "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE", "url": f"https://github.com/{repo}"}, options, f"name:\t{repo}")
+        else:
+            unsupported()
+
+
+def api(state, positional, options):
+    path = positional[0].lstrip("/") if positional else ""
+    if "{owner}" in path:
+        path = path.replace("{owner}/{repo}", repository({}, state))
+    found = re.match(r"repos/([^/]+/[^/?]+)(?:/(.*))?$", path)
+    repo, rest = (found[1], (found[2] or "").split("?")[0]) if found else (None, "")
+    if repo not in state["repos"]:
+        log("unsupported")
+        fail("gh: Not Found (HTTP 404)")
+    if options.get("--method") == "DELETE" and rest.startswith("git/refs/heads/"):
+        git("update-ref", "-d", f"refs/heads/{rest[15:]}", cwd=bare(repo))
+        return
+    if not rest:
+        return query({"full_name": repo, "default_branch": "main", "private": True, "allow_squash_merge": True, "allow_merge_commit": True, "allow_rebase_merge": True, "allow_auto_merge": True, "delete_branch_on_merge": True}, options)
+    edited = re.match(r"pulls/(\d+)$", rest)
+    if edited and edited[1] in state["repos"][repo]["prs"]:
+        item = view(repo, edited[1], state["repos"][repo]["prs"][edited[1]])
+        return query({**item, "state": item["state"].lower(), "base": {"ref": "main"}, "head": {"ref": item["headRefName"], "sha": item["headRefOid"]}}, options)
+    if re.match(r"rules/branches/", rest):
+        return query([[]] if "--slurp" in options else [], options)
+    if re.match(r"branches/[^/]+/protection", rest):
+        fail("gh: Branch not protected (HTTP 404)")
+    commit = re.match(r"commits/([^/]+)/check-runs$", rest)
+    job = re.match(r"actions/jobs/(\d+)/logs$", rest)
+    run = re.match(r"actions/runs/(\d+)(/jobs)?$", rest)
+    for item in runs(state, repo):
+        if job and any(str(j["databaseId"]) == job[1] for j in item["jobs"]):
+            return print(next(j["log"] for j in item["jobs"] if str(j["databaseId"]) == job[1]))
+        if run and str(item["databaseId"]) == run[1]:
+            jobs = [{**j, "id": j["databaseId"], "conclusion": j["conclusion"] or None} for j in item["jobs"]]
+            return query({"total_count": len(jobs), "jobs": jobs} if run[2] else {"id": item["databaseId"], "status": item["status"], "conclusion": item["conclusion"] or None}, options)
+        if commit and item["headSha"].startswith(commit[1]):
+            jobs = [{**j, "id": j["databaseId"], "conclusion": j["conclusion"] or None} for j in item["jobs"]]
+            return query({"total_count": len(jobs), "check_runs": jobs}, options)
+    log("unsupported")
+    fail("gh: Not Found (HTTP 404)")
+
+
+main()
