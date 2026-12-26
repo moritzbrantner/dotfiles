@@ -18,3 +18,10 @@ Several agents share this computer, and CI on GitHub repeats most checks anyway.
 - Wrap the whole script, not each step inside it. Never wrap servers, watchers or loops that wait: they would block a slot.
 - `heavy: waiting for a free slot` is not a failure. Run such commands in the background or with a long timeout, and do not start them a second time or work around the queue.
 - Size simulations and experiments to the question: a short run first, a long one only if it decides something.
+
+## Do not sit and wait
+
+- Start a long command in the background and go on with other work. The runtime wakes you when it exits, so do not `sleep` or loop in the foreground until its output appears.
+- When nothing is left to do but wait, use the runtime's own wait or pull request watch and end the turn. Only where there is none, run one bounded `workctl wait` (`pr`, `run`, `pid` or `file`) in the background.
+- Read the log of a long command once, when it is done. Checking on progress does not make it faster.
+- Do not search the whole disk (`find /`, `find ~`, `/mnt/c`): it runs into the time limit. Ask `pkg-config`, `dpkg-query -W` or `command -v` whether something is installed, and use `rg` or `git ls-files` in the repository that should hold a file.
