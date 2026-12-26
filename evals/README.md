@@ -18,7 +18,8 @@ evals/test_graders.py [case…]                 # do the graders tell good from 
 
 Runs use the `claude` login of this machine and count towards its limits: a run costs a few cents to half a dollar
 at API prices and takes one to six minutes, most of it simulated CI. `--jobs` (default 2) says how many run at once.
-Results go to `~/.cache/dotfiles-evals/<label>/`; each folder has the transcript, the tools' log and the verdict.
+Results go to `~/.cache/dotfiles-evals/<label>/`; each folder has the transcript, the tools' log and the verdict. A run that ended
+in an error, such as a usage limit, is `void`: neither pass nor fail.
 
 ## Changing something
 

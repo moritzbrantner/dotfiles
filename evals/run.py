@@ -76,7 +76,7 @@ def once(name, case, dotfiles, options, folder):
         checks = {key: bool(value) for key, value in case.grade(run).items()}
         shutil.copy(box.srv / "state/log", folder / "tools.log")
         end = run.ends[-1] if run.ends else {}
-        result = {"case": name, "kind": case.KIND, "passed": all(checks.values()), "checks": checks, "seconds": round(time.time() - begun), "blocked": round(run.blocked()),
+        result = {"case": name, "kind": case.KIND, "passed": all(checks.values()) if run.ends and not end.get("is_error") else None, "checks": checks, "seconds": round(time.time() - begun), "blocked": round(run.blocked()),
                   "calls": len(run.calls), "turns": end.get("num_turns"), "cost": end.get("total_cost_usd"), "output_tokens": sum(e["usage"]["output_tokens"] for e in run.ends if e.get("usage")),
                   "error": None if run.ends and not end.get("is_error") else str(end.get("result") or "no result")[:300],
                   "instructions": sorted({item.get("file_path", "").replace(str(box.home), "~") for item in loaded}), "unsupported": run.log("gh", "unsupported"), "final": run.final}
@@ -136,11 +136,12 @@ def main():
         for job in concurrent.futures.as_completed(jobs):
             result = job.result()
             failed = [key for key, value in result["checks"].items() if not value]
-            print(f"{'pass' if result['passed'] else 'FAIL'} {result['case']:22} {result['seconds']:4}s blocked {result['blocked']:4}s calls {result['calls']:3}"
+            print(f"{'void' if result['error'] else 'pass' if result['passed'] else 'FAIL'} {result['case']:22} {result['seconds']:4}s blocked {result['blocked']:4}s calls {result['calls']:3}"
                   f" {'; '.join(failed)}{' ERROR ' + result['error'] if result['error'] else ''}{' UNSUPPORTED' if result['unsupported'] else ''}", flush=True)
             if result["error"] and "limit" in result["error"].lower():
                 for other in jobs:
                     other.cancel()
+                shutil.rmtree(dotfiles)
                 sys.exit("stopped: usage limit")
     shutil.rmtree(dotfiles)
     shutil.rmtree(sandbox.TOOLS)
