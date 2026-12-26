@@ -96,6 +96,8 @@ ln -s "$PWD/agent/AGENTS.md" ~/.codex/AGENTS.md
 ln -s "$PWD/bin/heavy" "$PWD/bin/cargo" ~/.local/bin/
 ```
 
+`evals/` runs Claude Code on small invented tasks where these rules are easily broken and checks what it did; see [its README](evals/README.md) before changing a rule.
+
 ### Cargo on shared machines
 
 The job queue limits whole commands. Cargo can still start a compiler per logical CPU inside each slot, and each Rust test binary has its own thread pool.
