@@ -1429,6 +1429,131 @@ test("land leaves a not-ready PR on a plain repo and merges a ready one, then re
   assert.ok(merges(gh)[0].includes("--squash"));
 });
 
+/** A status as `inspect` builds it while GitHub has not computed mergeability yet. */
+function classifiedStatus(pr = {}, overrides = {}) {
+  const status = landStatus({
+    repo: "dotfiles",
+    owner: "moritzbrantner",
+    target: "moritzbrantner/dotfiles#5",
+    ...overrides,
+  });
+  status.pr = { ...status.pr, ...pr };
+  return { ...status, ...classify({ ...status, defaultBranch: "main" }) };
+}
+
+const unknownMergeability = (overrides) =>
+  classifiedStatus({ mergeable: null, mergeable_state: "unknown" }, overrides);
+
+test("land asks again while GitHub has not computed mergeability, then merges", async () => {
+  assert.deepEqual(unknownMergeability().reasons, ["mergeability unknown"]);
+  const gh = landGh({}, { onMerge: (pr) => void (pr.merged = true) });
+  const statuses = [unknownMergeability(), unknownMergeability(), classifiedStatus()];
+  const pauses = [];
+  const result = await land(
+    parseLand(["dotfiles#5"]),
+    landDepsFor(gh, {
+      inspect: () => statuses.shift(),
+      pause: async (ms) => void pauses.push(ms),
+    }),
+  );
+  assert.deepEqual([result.exitCode, result.state, result.merged], [0, "merged", true]);
+  assert.deepEqual(pauses, [5000, 5000]);
+  assert.equal(merges(gh).length, 1);
+});
+
+test("land gives up on an unknown mergeability after two minutes and keeps other reasons final", async () => {
+  const gh = landGh({});
+  const time = clock();
+  const left = await land(
+    parseLand(["dotfiles#5"]),
+    landDepsFor(gh, { status: unknownMergeability(), ...time }),
+  );
+  assert.deepEqual(left, {
+    exitCode: 0,
+    pr: "moritzbrantner/dotfiles#5",
+    state: "waiting",
+    head: "abc123",
+    checks: "green",
+    review: "absent",
+    merge: "unknown",
+    reasons: ["mergeability unknown"],
+    merged: false,
+  });
+  assert.equal(time.now(), 120_000);
+  assert.equal(merges(gh).length, 0);
+
+  // Anything else that keeps the PR from ready is reported at once, as before.
+  for (const status of [
+    classifiedStatus({ mergeable: true, mergeable_state: "blocked" }),
+    unknownMergeability({ blockingFindings: 1 }),
+    classifiedStatus({ mergeable: null, mergeable_state: "unknown", draft: true }),
+  ]) {
+    const final = clock();
+    const result = await land(parseLand(["dotfiles#5"]), landDepsFor(gh, { status, ...final }));
+    assert.deepEqual([result.exitCode, result.merged], [0, false]);
+    assert.deepEqual(result.reasons, status.reasons);
+    assert.equal(final.now(), 0);
+  }
+  assert.equal(merges(gh).length, 0);
+});
+
+test("land updates a branch that turns out to be behind once mergeability is known", async () => {
+  const gh = landGh({}, { onMerge: (pr) => void (pr.merged = true) });
+  const statuses = [unknownMergeability(), classifiedStatus({ mergeable_state: "behind" })];
+  const result = await land(parseLand(["dotfiles#5"]), landDepsFor(gh, {
+    inspect: () => gh.state.headRefOid === "abc123"
+      ? statuses.shift()
+      : classifiedStatus({}, { head: gh.state.headRefOid }),
+    pause: async () => {
+      if (!statuses.length) {
+        gh.state.headRefOid = "def456";
+      }
+    },
+  }));
+  assert.equal(result.merged, true);
+  assert.equal(branchUpdates(gh).length, 1);
+  assert.equal(merges(gh)[0].at(-1), "def456");
+});
+
+test("a signal ends a waiting land with a message on stderr and a non-zero exit", {
+  skip: process.platform === "win32",
+}, () => {
+  const directory = mkdtempSync(join(tmpdir(), "workctl-signal-"));
+  const executable = join(directory, "gh.mjs");
+  // The shell or runtime that started land goes away while it waits for the checks.
+  writeFileSync(
+    executable,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "pr" && args[1] === "checks") {
+  process.kill(process.ppid, process.env.WORKCTL_TEST_SIGNAL);
+  process.stdout.write(JSON.stringify([{ name: "ci", bucket: "pending" }]));
+} else {
+  const pullRequest = { state: "OPEN", merged: false };
+  process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
+}
+`,
+    { mode: 0o755 },
+  );
+  const source = fileURLToPath(new URL("./workctl.mjs", import.meta.url));
+  try {
+    for (const [signal, exitCode] of [["SIGHUP", 129], ["SIGTERM", 143]]) {
+      const result = spawnSync(process.execPath, [source, "land", "dotfiles#5", "--wait-review"], {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: { ...process.env, WORKCTL_GH: executable, WORKCTL_TEST_SIGNAL: signal },
+      });
+      assert.equal(result.status, exitCode, `${signal}: ${result.signal} ${result.stderr}`);
+      assert.equal(result.stdout, "");
+      assert.deepEqual(JSON.parse(result.stderr), {
+        error: `workctl land dotfiles#5 --wait-review stopped by ${signal} before it finished`,
+      });
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("land --cleanup-only removes a merged clone only when it has no local work", async () => {
   const gh = landGh({ merged: true, state: "MERGED" });
   const fs = landFs(["/c", "/c/target"]);

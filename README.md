@@ -177,7 +177,9 @@ and exits 1 when they go red. On merge-queue repositories it enqueues the PR and
 allowed it runs `gh pr merge --auto` with the merge method `selectMergeMethod` picks. Elsewhere it
 waits for still-pending checks (bounded by `--timeout`) and merges only when `workctl pr` reports
 `ready`, which includes the Codex blocking-findings check, and otherwise prints the state and
-exits 0. On truth-core every check on the head, not only the required ones, must be green before
+exits 0; while GitHub has not yet computed mergeability it first asks again for up to two minutes.
+A SIGHUP or SIGTERM that ends `land` or `wait` is reported on stderr with exit 129 or 143.
+On truth-core every check on the head, not only the required ones, must be green before
 it merges, enqueues or arms auto-merge; a red check exits 1 as `broken`. With `--wait-review` it
 posts `@codex review` at once (once per head) when the current head's review is absent or stale.
 With `--clone`, it deletes `<path>/target` after enqueueing or merging. It deletes the
