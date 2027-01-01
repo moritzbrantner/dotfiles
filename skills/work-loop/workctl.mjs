@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
+import { constants, homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const DEFAULT_OWNER = "moritzbrantner";
@@ -790,6 +790,9 @@ const QUEUE_EJECTION_GRACE_MS = 60_000;
 const MAX_BRANCH_UPDATES = 3;
 const BRANCH_UPDATE_PROBES = 24;
 const BRANCH_UPDATE_POLL_MS = 5000;
+// GitHub computes mergeability in the background, often only seconds after the checks finish.
+const MERGEABILITY_PROBES = 24;
+const MERGEABILITY_POLL_MS = 5000;
 
 export function parseLand(args) {
   const spec = {
@@ -1022,7 +1025,8 @@ async function awaitReview(spec, status, deps) {
 /**
  * The worker's last step after opening a PR: wait for required checks (and, with
  * `--wait-review` on a Codex-gated repo, the review of the current head), then enqueue (merge
- * queue), enable auto-merge, or merge when `workctl pr` says ready; then clean the clone.
+ * queue), enable auto-merge, or merge when `workctl pr` says ready; then clean the clone. A
+ * direct merge asks again for up to two minutes while GitHub has not computed mergeability.
  * Returns one result object with `exitCode` (0 landed or left waiting, 1 red, rejected, ejected
  * from the queue while waiting or blocking findings, 2 check or review timeout). Never deletes
  * outside `~/.cache/agent-work`.
@@ -1062,6 +1066,11 @@ async function updateBehindBranch(spec, status, deps) {
     if (pr.headRefOid && pr.headRefOid !== status.head) return { head: pr.headRefOid };
   }
   return stop(2, "timeout", "Updated PR head did not appear within two minutes");
+}
+
+/** True when nothing but a mergeability GitHub has not computed yet keeps the PR from ready. */
+function onlyMergeabilityUnknown(status) {
+  return status.reasons.length === 1 && status.reasons[0] === "mergeability unknown";
 }
 
 async function landPr(spec, deps) {
@@ -1127,6 +1136,7 @@ async function landPr(spec, deps) {
   let policy;
   let branchUpdates = 0;
   let updatedHead = null;
+  let mergeabilityProbes = 0;
   const notReady = () => ({
     ...compact(status),
     merged: false,
@@ -1188,6 +1198,16 @@ async function landPr(spec, deps) {
     }
     // The base can advance while a review or non-required checks are running.
     if (status.pr.mergeable_state === "behind" && !policy.queue) continue;
+    // A direct merge needs GitHub's answer; the queue and auto-merge wait for it themselves.
+    if (!policy.queue && !policy.autoMerge && onlyMergeabilityUnknown(status)) {
+      while (mergeabilityProbes < MERGEABILITY_PROBES && onlyMergeabilityUnknown(status)) {
+        mergeabilityProbes += 1;
+        await deps.pause(MERGEABILITY_POLL_MS);
+        status = deps.inspect(target);
+      }
+      // The answer can show a branch that is behind, a new head or checks that started again.
+      if (!onlyMergeabilityUnknown(status)) continue;
+    }
     break;
   }
   const waitedFor = reviewWait ? { reviewWait } : {};
@@ -1688,7 +1708,26 @@ if (typeof import.meta.main !== "boolean") {
   throw new Error("workctl requires Node.js 22.18+ or 24.2+ with import.meta.main support");
 }
 
+/**
+ * A signal (the shell or runtime that started a background `land` or `wait` went away) would
+ * end the process without a word. Say so on stderr and exit 128 plus the signal number.
+ */
+function reportSignals(argv = process.argv.slice(2)) {
+  for (const signal of ["SIGHUP", "SIGTERM"]) {
+    process.once(signal, () => {
+      const error = `workctl ${argv.join(" ")} stopped by ${signal} before it finished`;
+      try {
+        writeSync(2, `${JSON.stringify({ error })}\n`);
+      } catch {
+        // stderr is gone as well; the exit code still tells.
+      }
+      process.exit(128 + constants.signals[signal]);
+    });
+  }
+}
+
 if (import.meta.main) {
+  reportSignals();
   try {
     main();
   } catch (error) {
